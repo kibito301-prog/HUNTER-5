@@ -62,8 +62,10 @@ class RiskManager:
         self.owned = {k: float(v) for k, v in (s.get("owned") or {}).items()}
         if s.get("day") == self.day.isoformat():
             self.trades_today = int(s.get("trades_today") or 0)
-            self.day_start_equity = s.get("day_start_equity")
-            self.halted_day = bool(s.get("halted_day"))
+            dse = s.get("day_start_equity")
+            if dse is not None and float(dse) > 0:          # un inicio de día <= 0 es una lectura inválida
+                self.day_start_equity = float(dse)
+                self.halted_day = bool(s.get("halted_day"))
             self.consec_losses = int(s.get("consec_losses") or 0)
 
     def _save(self):
@@ -85,9 +87,11 @@ class RiskManager:
 
     # ---- equity / kill-switches ----
     def update_equity(self, equity: float):
+        if equity is None or equity <= 0:                   # lectura inválida de la API: no tocar el estado
+            return
         today = datetime.now(timezone.utc).date()
         changed = False
-        if today != self.day or self.day_start_equity is None:
+        if today != self.day or not self.day_start_equity or self.day_start_equity <= 0:
             self.day, self.day_start_equity, self.halted_day = today, equity, False
             self.consec_losses = 0
             self.trades_today = 0

@@ -289,6 +289,20 @@ async def test_trader():
     await t7._check_halt()
     check(sum("Límite de pérdida diaria" in m for m in sink7.msgs) == 1, "kill-switch diario avisa por Telegram (una sola vez)")
 
+    # --- estado corrupto (inicio de día 0 + halted) se repara; equity 0 se ignora ---
+    import json
+    json.dump({"day": t4.risk.day.isoformat(), "day_start_equity": 0.0, "halted_day": True},
+              open(config.STATE_FILE, "w"))
+    rm = RiskManager()
+    check(not rm.halted_day and rm.day_start_equity is None, "estado con inicio de día 0 y halted se descarta al cargar")
+    rm.update_equity(0.0)
+    check(rm.day_start_equity is None and not rm.halted_day, "equity 0 (lectura inválida) se ignora")
+    rm.update_equity(31.0)
+    check(rm.day_start_equity == 31.0 and not rm.halted_day, "primera lectura válida fija el inicio del día")
+    rm.day_start_equity = 0.0
+    rm.update_equity(31.0)
+    check(rm.day_start_equity == 31.0 and not rm.halted_day, "inicio de día 0 en memoria se repara")
+
     # --- límite de operaciones / pérdida diaria ---
     t4.risk.halted_day = True
     ok, why = t4.risk.can_open("ZZZ-USDT", 0)
