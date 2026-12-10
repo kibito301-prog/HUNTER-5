@@ -258,6 +258,37 @@ async def test_trader():
     t6 = Trader(fx6, sink6, FakeBinance(good_ctx())); await t6.startup(); t6.risk.last_trade.clear()
     await t6.on_signal(mk_sig())
     check("AAA-USDT" not in t6.positions and any("CIERRO" in m for m in sink6.msgs), "sin SL posible -> cierra la posición")
+    # --- posición ajena bloquea con MAX_OPEN=1 (y el motivo queda contado) ---
+    config.LIVE_TRADING = False
+    old_max, old_cf = config.MAX_OPEN, config.COUNT_FOREIGN
+    config.MAX_OPEN = 1
+    fx7, sink7 = FakeBingX(), Sink()
+    fx7.pos[("ZZZ-USDT", "LONG")] = (1.0, 5.0)
+    base_contracts = fx7.contracts
+
+    async def two_contracts():
+        d = await base_contracts()
+        d["ZZZ-USDT"] = dict(d["AAA-USDT"], symbol="ZZZ-USDT")
+        return d
+    fx7.contracts = two_contracts
+    t7 = Trader(fx7, sink7, FakeBinance(good_ctx()))
+    t7.risk.last_trade.clear(); t7.risk.halted_day = False; t7.risk.owned.clear()
+    t7.risk.trades_today = 0; t7.risk.paused_until = 0
+    await t7.startup()
+    await t7.on_signal(mk_sig())
+    check("ZZZ-USDT" in t7.foreign and t7.stats["why_máx posiciones"] == 1 and t7.stats["rej_riesgo"] == 1,
+          "posición ajena + MAX_OPEN=1 -> rechazo 'riesgo' con motivo 'máx posiciones' contado")
+    config.COUNT_FOREIGN = False
+    await t7.on_signal(mk_sig())
+    check(t7.stats["why_máx posiciones"] == 1 and t7.stats["sim"] == 1,
+          "COUNT_FOREIGN=false -> la posición ajena ya no bloquea")
+    config.MAX_OPEN, config.COUNT_FOREIGN = old_max, old_cf
+    # --- aviso del kill-switch diario ---
+    t7.risk.halted_day = True
+    await t7._check_halt()
+    await t7._check_halt()
+    check(sum("Límite de pérdida diaria" in m for m in sink7.msgs) == 1, "kill-switch diario avisa por Telegram (una sola vez)")
+
     # --- límite de operaciones / pérdida diaria ---
     t4.risk.halted_day = True
     ok, why = t4.risk.can_open("ZZZ-USDT", 0)

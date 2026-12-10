@@ -44,6 +44,8 @@ class Trader:
         self.prepared = set()
         self.stats = collections.Counter()
         self._eq = (0.0, 0.0)                   # (equity, timestamp)
+        self._halt_alerted = False
+        self._pause_alerted = False
 
     # ------------------------------------------------------------ utilidades
     def ps(self, direction: str) -> str:
@@ -79,12 +81,38 @@ class Trader:
             self.hedge = await self.c.hedge_mode()
             eq = await self.equity()
             self.risk.update_equity(eq)
+            await self._check_halt()
             await self.sync_positions()
         log.info("Modo posición: %s | equity=%.2f | %s", "HEDGE" if self.hedge else "ONE-WAY",
                  self.risk.equity, self.mode_label())
 
     def _n_open(self) -> int:
-        return len(self.positions) + len(self.foreign) + len(self.pending)
+        n = len(self.positions) + len(self.pending)
+        return n + len(self.foreign) if config.COUNT_FOREIGN else n
+
+    async def _check_halt(self):
+        """Avisa por Telegram (una vez) cuando el kill-switch diario o la pausa se activan."""
+        r = self.risk
+        if r.halted_day and not self._halt_alerted:
+            self._halt_alerted = True
+            await self.n.send(
+                f"⛔ Límite de pérdida diaria: equity {r.equity:.2f} vs inicio del día {r.day_start_equity:.2f} "
+                f"(máx -{config.DAILY_LOSS_PCT}%). Sin nuevas entradas hasta las 00:00 UTC.\n"
+                f"Ojo: un retiro/transferencia desde futuros cuenta como pérdida.")
+        elif not r.halted_day:
+            self._halt_alerted = False
+        paused = time.time() < r.paused_until
+        if paused and not self._pause_alerted:
+            self._pause_alerted = True
+            await self.n.send(f"⏸ Pausa de {config.PAUSE_MIN} min por {config.MAX_CONSEC_LOSSES} pérdidas seguidas.")
+        elif not paused:
+            self._pause_alerted = False
+
+    def _reject_risk(self, sig, why: str):
+        self.stats["why_" + why] += 1
+        extra = (f" [{len(self.positions)} bot, {len(self.foreign)} ajenas, {len(self.pending)} pendientes]"
+                 if why == "máx posiciones" else "")
+        return self._reject(sig, "riesgo", why + extra)
 
     # ------------------------------------------------------------ entrada
     async def on_signal(self, sig):
@@ -110,7 +138,7 @@ class Trader:
             return self._reject(sig, "ya_abierta", "ya hay posición/orden en ese par")
         ok, why = self.risk.can_open(sym, self._n_open())
         if not ok:
-            return self._reject(sig, "riesgo", why)
+            return self._reject_risk(sig, why)
         self.pending.add(sym)
         try:
             await self._enter(sig, info)
@@ -151,6 +179,7 @@ class Trader:
             sl_pct = config.SL_FALLBACK_PCT / 100
 
         self.risk.update_equity(eq)
+        await self._check_halt()
         info_sized = self.risk.size(eq, px, sl_pct, info)
         if not info_sized:
             return self._reject(sig, "tamano", "inviable (mínimo del contrato / margen)")
@@ -202,7 +231,7 @@ class Trader:
         async with self.lock:
             ok, why = self.risk.can_open(sym, self._n_open() - 1)
             if not ok:
-                return self._reject(sig, "riesgo", why)
+                return self._reject_risk(sig, why)
             if not await self._prepare(sym, d):
                 return self._reject(sig, "margen", "no pude fijar margen aislado/apalancamiento")
             self.risk.mark_owned(sym)
@@ -382,6 +411,7 @@ class Trader:
         self.stats["closed"] += 1
         try:
             self.risk.update_equity(await self.equity())
+            await self._check_halt()
         except Exception:
             pass
         await self.n.send(f"{'✅' if pnl >= 0 else '🔻'} Cerrada {pos.direction} {pos.symbol} ({reason})\n"
@@ -510,6 +540,7 @@ class Trader:
                         await self.sync_positions()
                         if not self.positions and config.BINGX_API_KEY:
                             self.risk.update_equity(await self.equity())
+                            await self._check_halt()
                     for pos in list(self.positions.values()):
                         px = await self.c.price(pos.symbol)
                         pos.last_price = px

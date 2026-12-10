@@ -88,6 +88,9 @@ TRADE_COOLDOWN_S = _i("TRADE_COOLDOWN_S", 900)
 # bot  = adopta tras un reinicio solo lo que abrió el propio bot (recomendado)
 # all  = adopta cualquier posición de la cuenta     none = no adopta nada
 ADOPT_MODE = _raw("ADOPT_MODE", "bot").lower()
+# true = las posiciones abiertas a mano en la cuenta cuentan para MAX_OPEN (más prudente).
+# false = MAX_OPEN solo cuenta las posiciones del propio bot.
+COUNT_FOREIGN = _b("COUNT_FOREIGN", True)
 
 # --- Salidas ---
 ATR_PERIOD = _i("ATR_PERIOD", 14)

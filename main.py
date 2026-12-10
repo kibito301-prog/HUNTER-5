@@ -70,6 +70,11 @@ async def heartbeat(scanner: Scanner, trader: Trader, notifier: Notifier):
             warn = ("\n🚨 NO LLEGAN DATOS de Binance (0 mensajes/s). Sin datos no hay señales ni entradas. "
                     "Revisa región/URL (BINANCE_FWS) y los logs.")
         f, st = scanner.funnel, trader.stats
+        rk = trader.risk
+        why = ", ".join(f"{k[4:]} {v}" for k, v in st.items() if k.startswith("why_")) or "—"
+        pause = max(0, int((rk.paused_until - now) / 60))
+        state = (f"día: inicio {rk.day_start_equity or 0:.2f} · {'⛔ PARADO' if rk.halted_day else 'ok'} · "
+                 f"operaciones hoy {rk.trades_today}/{config.MAX_TRADES_DAY} · pausa {pause} min")
         txt = (f"💓 {trader.mode_label()} · WS {scanner.connected} conex · {rate:.0f} msg/s · "
                f"{len(scanner.hist)} pares\n"
                f"Embudo desde el arranque:\n"
@@ -81,7 +86,11 @@ async def heartbeat(scanner: Scanner, trader: Trader, notifier: Notifier):
                f"divergencia {st['rej_divergencia']}, riesgo {st['rej_riesgo']}, otros "
                f"{st['rej_datos'] + st['rej_tamano'] + st['rej_obsoleta'] + st['rej_precision'] + st['rej_margen']}\n"
                f" entradas reales: {st['entries']} · simuladas: {st['sim']} · cerradas: {st['closed']}\n"
-               f"equity {trader.risk.equity:.2f} · abiertas {len(trader.positions)}" + warn)
+               f"equity {trader.risk.equity:.2f} · abiertas bot {len(trader.positions)} · "
+               f"ajenas {len(trader.foreign)} (MAX_OPEN {config.MAX_OPEN}"
+               f"{', cuentan' if config.COUNT_FOREIGN else ', no cuentan'})\n"
+               f"{state}\n"
+               f"motivos de 'riesgo': {why}" + warn)
         if first and not warn:
             txt = "✅ Datos de Binance llegando correctamente.\n" + txt
         first = False

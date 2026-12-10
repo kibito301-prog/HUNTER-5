@@ -81,6 +81,15 @@ Ya no se usan: `bot.py` (spot) y `bingx_trader.py` (versión antigua): bórralos
 `WS … msg/s` debe ser > 0 siempre. Si el embudo muestra muchos *picos de volumen* pero 0 *señales*, mira los vetos
 BTC/lag; si hay señales pero 0 entradas, mira "rechazos": confluencia, spread/slippage (monedas finas), divergencia…
 
+## Diagnóstico: "rechazos: riesgo" en el latido
+
+`riesgo` agrupa los motivos de `risk.can_open()`: `límite pérdida diaria`, `máx operaciones del día`,
+`pausa por pérdidas consecutivas`, `máx posiciones` y `cooldown par`. El latido ahora muestra el desglose
+(`motivos de 'riesgo'`), las posiciones **ajenas** (abiertas a mano en la cuenta; cuentan para `MAX_OPEN` salvo que
+pongas `COUNT_FOREIGN=false`) y el estado del día (equity de inicio, parado/ok, operaciones, pausa).
+El bot también avisa por Telegram cuando salta el límite diario o la pausa. Un retiro o transferencia desde la
+cuenta de futuros cuenta como pérdida en el límite diario: usa una subcuenta dedicada al bot.
+
 ## Límites y avisos honestos
 
 - **No hay forma de garantizar beneficios.** Los picos de volumen de 1 min son una estrategia de momentum de muy corto
