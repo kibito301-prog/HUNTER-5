@@ -293,9 +293,12 @@ class Trader:
                 log.warning("leverage %s %s: %s", sym, side, e.msg)
         return False
 
-    async def prewarm(self):
-        """Fija margen aislado + apalancamiento en segundo plano: la 1ª señal no paga esas llamadas."""
-        for sym in sorted(self.contracts):
+    async def prewarm(self, symbols=None):
+        """Fija margen aislado + apalancamiento en segundo plano: la 1ª señal no paga esas llamadas.
+        Salta los pares con posición abierta (propia o ajena): no se toca su apalancamiento."""
+        for sym in sorted(symbols if symbols else self.contracts):
+            if sym in self.positions or sym in self.foreign or sym in self.pending:
+                continue
             if sym in self.contracts and sym.endswith("-USDT"):
                 for d in (("LONG", "SHORT") if config.ALLOW_SHORT else ("LONG",)):
                     try:

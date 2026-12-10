@@ -289,6 +289,14 @@ async def test_trader():
     await t7._check_halt()
     check(sum("Límite de pérdida diaria" in m for m in sink7.msgs) == 1, "kill-switch diario avisa por Telegram (una sola vez)")
 
+    # --- prewarm no toca el par de una posición ajena ---
+    fx8, sink8 = FakeBingX(), Sink()
+    fx8.pos[("AAA-USDT", "LONG")] = (1.0, 10.0)
+    t8 = Trader(fx8, sink8, FakeBinance(good_ctx())); await t8.startup()
+    t8.foreign = {"AAA-USDT"}
+    await t8.prewarm({"AAA-USDT"})
+    check(not any(x[0] == "lev" for x in fx8.log), "prewarm no cambia el apalancamiento de un par con posición abierta")
+
     # --- estado corrupto (inicio de día 0 + halted) se repara; equity 0 se ignora ---
     import json
     json.dump({"day": t4.risk.day.isoformat(), "day_start_equity": 0.0, "halted_day": True},

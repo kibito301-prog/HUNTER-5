@@ -13,6 +13,8 @@ from smart import BinanceREST
 from trader import Trader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+for _n in ("httpx", "httpcore", "websockets"):
+    logging.getLogger(_n).setLevel(logging.WARNING)   # sin ruido ni URLs firmadas en los logs
 log = logging.getLogger("main")
 
 STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "EUR", "AEUR", "USD1", "XUSD"}
@@ -130,7 +132,7 @@ async def main():
     tasks = [scanner.run(), trader.manage_loop(), client.keepalive(), binance.keepalive(),
              heartbeat(scanner, trader, notifier)]
     if config.LIVE_TRADING and config.PREWARM:
-        tasks.append(trader.prewarm())
+        tasks.append(trader.prewarm(set(mapping.values())))
     await asyncio.gather(*tasks)
 
 
