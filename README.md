@@ -1,105 +1,86 @@
-# Binance → BingX · futuros perpetuos (señal por volumen + confluencia smart money)
+# REAL-HUNTER v2 — volumen + smart money → BingX Perpetuos (solo futuros)
 
-Escanea los perpetuos USDT-M de **Binance Futures** (la señal) y ejecuta en **BingX Futures** (la orden).
-Nada de spot. Una orden `MARKET` con **SL y TP adjuntos** en el servidor de BingX, gestión de breakeven/trailing,
-kill-switches de riesgo y avisos por Telegram.
+El bot vigila todos los perpetuos USDT con liquidez real, detecta picos de volumen comprador en la vela de 1 minuto
+(en tiempo real, sin esperar al cierre), los filtra con contexto smart money y diario, y ejecuta en **BingX
+Perpetual Futures USDT-M** con riesgo fijo por operación, stop obligatorio en el exchange, TP, breakeven y trailing.
+Nunca opera spot.
 
-## Por qué no abría ningún trade (diagnóstico de tu repo)
+## Cómo decide una entrada
 
-1. **`Procfile` ejecutaba `bot.py`**, que es el escáner antiguo de **spot** que solo avisa por Telegram
-   ("NO ejecuta órdenes"). Nunca importaba `trader.py`, `scanner.py` ni `risk_manager.py`. Además **no existía
-   ningún archivo que uniera escáner + trader**. Aunque todo lo demás estuviera bien, ese proceso no puede operar.
-2. **WebSocket de Binance Futures obsoleto.** `scanner.py` se conectaba a `…/stream?streams=…`. Binance retiró esa
-   ruta el 23-04-2026 (ahora es `/market/stream`, `/public`, `/private`). La conexión antigua se abre ("WS conectado")
-   pero **no llega ningún mensaje**: 0 velas → 0 señales → 0 trades, sin ningún error. Corregido, con *watchdog*
-   (si pasan 30 s sin datos, reconecta y avisa por Telegram).
-3. **Seguridad por defecto:** `LIVE_TRADING` ≠ `YES` (o `TRADE_MODE=off` en `bingx_trader.py`) solo simula.
-   `bingx_trader.py` además esperaba un `bot.py` distinto (con "tiers") que no tienes: es código de otra versión.
-4. **Filtros muy apilados:** 5× volumen + 62 % taker + cierre en el 25 % superior + 0,4–4 % de movimiento, solo LONG,
-   filtro BTC, retraso < 3 s, spread < 0,15 %… en una sola vela de 1 min. Y un rechazo bloqueaba el par 15 min.
-   Ahora: etapa 1 algo más abierta, etapa 2 (confluencia) decide, y el **embudo** te dice dónde se cae cada señal.
-5. Posible bloqueo regional (HTTP 451/403 de Binance en Railway). Se detecta y se avisa con el motivo.
+1. **Gatillo de volumen (1m, intravela):** volumen ≥ `VOL_RATIO`× la media de las últimas 20 velas, mínimo
+   `MIN_QUOTE_VOL` USDT, flujo taker comprador ≥ `MIN_TAKER`, cierre en el 25 % alto de la vela, subida entre
+   0,4 % y 4 % (no persigue velas ya disparadas), BTC sin caer >0,6 % en 5 min, y volumen relativo a la **misma
+   hora** de los últimos 7 días ≥ `RVOL_TOD_MIN` (evita falsas señales cuando abre Asia o EE. UU.).
+2. **Filtros de contexto (script Qullamaggie):** liquidez 24 h en la fuente y en BingX, EMA 21 > EMA 55 en 5m,
+   precio sobre el VWAP del día (00:00 UTC), sobre la SMA20 diaria, ADR ≥ 2,5 %, no más de +20 % en 7 días y no
+   más de 1 ADR por encima del mínimo del día.
+3. **Puntuación smart money (script VOB):** volumen +1, CVD a favor +1, ruptura de estructura / nuevo order block
+   +2, reacción en un order block +2, FVG reciente +1, zona de descuento +1, divergencia de CVD +2. Se exige
+   `MIN_SCORE` (4 por defecto: por ejemplo volumen + CVD + ruptura).
+4. **Stop estructural:** bajo el order block o el último swing si queda entre `SL_MIN_PCT` y `SL_MAX_PCT`; si no,
+   1,5 × ATR de 5m. El tamaño se calcula para que tocar el stop cueste `RISK_PCT` del equity **incluyendo
+   comisiones y un colchón de slippage**.
 
-## ¿Señal de Binance o de BingX? → Binance (con comprobación en BingX)
+### Qué se tomó de cada script
+| Script | Usado en el bot | Descartado y por qué |
+|---|---|---|
+| VOB + CVD + Fib | order blocks por ruptura de pivote, FVG, premium/descuento (= Fib 50 %), CVD y su pendiente, divergencias, filtro EMA 21/55, puntuación mínima | el delta por forma de vela se sustituye por el **taker real** de Binance; los niveles Fib eran solo dibujo, no intervenían en las señales |
+| Cripto 5m QM | VWAP de sesión, ADR, SMA20 diaria, variación 7 días, volumen relativo misma hora, distancia al mínimo del día, **parabolic short** opcional (subida 5 días + racha verde + pérdida del VWAP / opening range) | cruces RSI 5/14 y EMA 8: en 1m llegan tarde frente al pico de volumen |
 
-- Binance Futures es donde se forma el precio; BingX suele seguirlo. Una anomalía de volumen aparece antes y con
-  mucha más profundidad en Binance, y el kline de Binance **trae el volumen taker comprador (`Q`)**, base del filtro
-  de agresión compradora/vendedora y del delta/CVD reales.
-- El kline de futuros de Binance se actualiza **cada 250 ms** y el bot evalúa en cada actualización, sin esperar al cierre.
-- Riesgo: cuando llega la señal, BingX puede haberse movido ya. Por eso antes de entrar compara el precio de BingX con
-  el de la señal (`MAX_PRICE_DIVERGENCE`), mira spread y slippage del libro de BingX, y mide el retraso Binance→bot
-  (`MAX_SIGNAL_AGE_S`). El Telegram de cada entrada muestra la latencia real; ajusta la región de Railway según eso
-  (Singapur o Tokio suelen ir mejor para Binance; compruébalo con tus propios números).
-- Mejoras de velocidad incluidas: conexiones HTTPS persistentes a Binance y BingX (keep-alive), margen aislado y
-  apalancamiento fijados en segundo plano antes de la primera señal, equity en caché, y todas las consultas
-  (precio BingX, libro BingX, velas 5m+1h de Binance) lanzadas **en paralelo**.
+## ¿Señal desde Binance o desde BingX?
 
-## Qué se ha fusionado de tus scripts de TradingView
+**Binance Futures es mejor fuente de señal**, por tres motivos: concentra mucho más volumen y suele mover el precio
+primero; su kline trae el volumen **taker comprador real** (BingX no lo publica en sus velas, así que con BingX el
+CVD es una aproximación); y su WebSocket actualiza la vela cada ~250 ms. La ejecución siempre es en BingX, y el
+filtro `MAX_PRICE_DIVERGENCE` descarta la entrada si BingX ya se ha movido demasiado.
 
-| Script | Aportación al bot |
-|---|---|
-| VOB 5m Pro + CVD + Fib | Ruptura de estructura (BOS), FVG sin mitigar, Order Block de la ruptura, EMA 21/55, Delta/CVD (con volumen taker **real**), zona premium/descuento (como filtro anti-persecución), caída brutal → SHORT, sistema de **score** con mínimo |
-| Cripto 5m · Qullamaggie | Volumen relativo a la **misma hora** de días previos, liquidez 24 h, tope de variación semanal, VWAP, stop estructural, **Parabolic Short** (subida 5 d ≥ 60 %) |
-| Short Volume Stamper | No aplicable: usa datos FINRA de *acciones*, no existen para cripto |
-| Fibonacci y cajas | Solo visuales; no aportan a un bot |
+La ventaja de velocidad es de cientos de milisegundos, no de alta frecuencia: lo que más pesa en la latencia
+total es la distancia de tu servidor a BingX. Por eso el bot ahora: calcula todo (ATR, estructura, stop) con datos
+locales, hace **una sola llamada** a BingX (libro de órdenes) antes de la orden, mantiene la conexión HTTPS
+caliente, fija apalancamiento/margen por adelantado y adjunta SL/TP en la misma orden de entrada. El mensaje de
+inicio y el heartbeat muestran el RTT real a BingX y a Binance para que compares regiones.
 
-Score LONG/SHORT (máx. 11, +3 parabolic short): EMA 5m, EMA50 1h, BOS (2), FVG, OB, Δ, CVD, rvol 5m, rvol misma hora, VWAP.
-Entra con `MIN_SCORE` (5 por defecto). Vetos duros: liquidez 24 h < 15 M, ya +35 % en 7 d, precio a > 3,5 ATR de la EMA21.
+### Railway y el error 451 de Binance
+Binance bloquea IPs que geolocaliza en EE. UU. En los foros de Railway hay casos recientes de IPs de la región de
+Singapur y de Ámsterdam clasificadas como estadounidenses, con el mismo HTTP 451. Por eso `SIGNAL_SOURCE=auto`:
+si Binance responde, se usa; si devuelve 451/403, el bot **pasa solo a la fuente BingX** y te avisa por Telegram.
+Opciones si quieres Binance: cambiar la región del servicio (prueba Europe West y Southeast Asia), redeployar
+para obtener otra IP de salida, o poner un proxy HTTP solo para Binance en `BINANCE_PROXY`.
 
-## Arquitectura
+## Despliegue (Railway)
+1. Sube todos los archivos. `.gitignore` y `.env.example` deben llamarse así, con punto.
+2. Variables: copia las de `.env.example`.
+3. Volume montado en `/data` y `STATE_FILE=/data/state.json` (pérdida diaria, pausas y datos de posiciones
+   sobreviven a redeploys).
+4. Arranque: `Procfile` → `worker: python bot.py`. Python 3.10 o superior.
+5. La carga inicial del histórico (1m, 5m, 1h, 1d de cada par) tarda 2–4 minutos; el WebSocket ya está escuchando
+   durante la carga, así que no se pierden velas.
 
-```
-Binance WS /market (kline 1m, 250 ms) ─ etapa 1: pico de volumen + agresión taker + cierre ─┐
-                                                                                            ▼
-        BingX: precio · libro  ‖  Binance REST: velas 5m + 1h → confluencia (etapa 2)  ‖ equity
-                                                                                            ▼
-        divergencia · score · spread · slippage · riesgo (% equity, stop estructural/ATR) → MARKET + SL + TP
-                                                                                            ▼
-        verificación del SL en BingX → breakeven → trailing → salida por falta de continuidad → time stop
-```
-Archivos: `main.py` (arranque y latido), `scanner.py`, `smart.py`, `trader.py`, `risk_manager.py`, `bingx_client.py`,
-`notifier.py`, `config.py`, `preflight.py` (comprobación previa), `selftest.py` (pruebas sin red).
-Ya no se usan: `bot.py` (spot) y `bingx_trader.py` (versión antigua): bórralos del repo.
+## Antes de usar dinero real (en este orden)
+1. **API de BingX:** solo permiso de Futuros/Trade, **sin retiros**, mejor una subcuenta dedicada. Si tu plan de
+   Railway tiene IP de salida fija, añádela a la lista blanca de la API.
+2. **Simulación** (`LIVE_TRADING=NO`, con claves): cada señal llega como `📝 [SIMULACIÓN]` con
+   `✅ orden de prueba válida (con SL/TP adjuntos)`. Deja correr varios días y mira cuántas señales salen y qué
+   filtros descartan (heartbeat horario).
+3. **Demo VST:** `BINGX_BASE_URL=https://open-api-vst.bingx.com`, claves de la cuenta demo y `LIVE_TRADING=YES`.
+   Órdenes de verdad con fondos virtuales: comprueba SL adjunto, breakeven, trailing, cierres y PnL.
+4. **Real:** vuelve a `https://open-api.bingx.com` con `RISK_PCT=0.5` las primeras semanas.
 
-## Puesta en marcha (en este orden)
+Pruebas offline incluidas (sin red): `python tests/test_core.py`.
 
-1. **Prueba local sin red:** `python selftest.py` → todo ✅.
-2. **API de BingX:** permisos *Read* + *Perpetual Futures Trading*, **sin** retiro; restringe por IP si puedes.
-   Idealmente usa una **subcuenta solo para el bot**.
-3. **Railway:** sube el repo, añade las variables de `.env.example`, monta un **Volume en `/data`** y pon
-   `STATE_FILE=/data/state.json`. Elige región **Singapur** (o UE); evita EE. UU. (Binance Futures bloquea).
-4. **`python preflight.py`** (Railway → Shell). Debe dar ✅ en WS ruta nueva, clave BingX y orden de prueba con SL+TP.
-5. **Simulación** (`LIVE_TRADING=NO`) 3–7 días. Lee los 💓 de Telegram (embudo) y las 📝 de simulación.
-   Ajusta `MIN_SCORE`, `VOL_RATIO`, etc. según dónde se pierdan las señales.
-6. **Cuenta DEMO de BingX** (`BINGX_BASE_URL=https://open-api-vst.bingx.com`, `LIVE_TRADING=YES`): ejecución real con dinero virtual.
-   Comprueba que cada entrada muestra "SL confirmado", que el trailing mueve el SL y que los cierres se notifican.
-7. **Dinero real** solo con una cantidad que puedas perder entera: `LIVE_TRADING=YES`, `RISK_PCT=0.5–1`, `MAX_OPEN=1–2`.
-   Sube poco a poco, no de golpe.
+## Protecciones
+- SL y TP **adjuntos a la orden de entrada** (no hay ni un instante sin stop). Si BingX rechaza el formato
+  adjunto, reintenta sin adjuntos y coloca el SL aparte; si no puede tras 3 intentos, cierra la posición.
+- `clientOrderId` en cada orden y consulta por ID si la entrada da timeout (sin órdenes duplicadas).
+- Una respuesta rara de BingX al pedir posiciones ya **no** se interpreta como "no hay posiciones" (antes podía
+  cancelar los SL de posiciones abiertas). Se exigen dos lecturas para dar una posición por cerrada.
+- Reconciliación cada 30 s: si el SL desapareció lo recoloca; si hay SL duplicados, los elimina.
+- SL por software como red de seguridad; time stop solo si en 45 min no llegó a breakeven.
+- PnL real (realizado + comisiones + funding) leído de BingX; pérdida diaria persistente con aviso; pausa tras
+  pérdidas seguidas; margen aislado; comprueba margen disponible; rechaza apalancamientos cuya liquidación
+  quede cerca del stop; comisión taker real leída de tu cuenta.
+- En simulación nunca toca posiciones reales de la cuenta.
 
-## Cómo leer el latido de Telegram (cada 15 min)
-
-`WS … msg/s` debe ser > 0 siempre. Si el embudo muestra muchos *picos de volumen* pero 0 *señales*, mira los vetos
-BTC/lag; si hay señales pero 0 entradas, mira "rechazos": confluencia, spread/slippage (monedas finas), divergencia…
-
-## Diagnóstico: "rechazos: riesgo" en el latido
-
-`riesgo` agrupa los motivos de `risk.can_open()`: `límite pérdida diaria`, `máx operaciones del día`,
-`pausa por pérdidas consecutivas`, `máx posiciones` y `cooldown par`. El latido ahora muestra el desglose
-(`motivos de 'riesgo'`), las posiciones **ajenas** (abiertas a mano en la cuenta; cuentan para `MAX_OPEN` salvo que
-pongas `COUNT_FOREIGN=false`) y el estado del día (equity de inicio, parado/ok, operaciones, pausa).
-El bot también avisa por Telegram cuando salta el límite diario o la pausa. Un retiro o transferencia desde la
-cuenta de futuros cuenta como pérdida en el límite diario: usa una subcuenta dedicada al bot.
-
-## Límites y avisos honestos
-
-- **No hay forma de garantizar beneficios.** Los picos de volumen de 1 min son una estrategia de momentum de muy corto
-  plazo: comisiones (~0,1 % ida y vuelta) y deslizamiento se comen una parte del recorrido; muchas rupturas fallan.
-  Esta versión no está backtesteada con datos históricos: los umbrales son puntos de partida razonables, no óptimos.
-  Valida con simulación y DEMO antes de arriesgar dinero.
-- No he podido probarlo contra las APIs reales desde aquí (sin acceso a Binance/BingX). Lo probado: lógica y flujo con
-  datos sintéticos y un BingX simulado (`selftest.py`), y el WebSocket contra un servidor local. `preflight.py` valida
-  lo que depende de los servidores reales (incluida la orden con SL/TP adjuntos, sin ejecutarla).
-- Apalancamiento bajo (3x aislado) y pérdida máxima diaria (5 %) por defecto. Los SHORT en monedas disparadas pueden
-  sufrir *squeezes*: si no los quieres, `ALLOW_SHORT=false`.
-- El PnL de las operaciones cerradas por SL/TP es una estimación (precio al detectar el cierre); el límite diario usa el
-  equity real de BingX.
+## Aviso
+Ningún código garantiza beneficios y estos filtros no se han validado con un backtest sobre tus pares. Puedes
+perder todo el capital que operes. Haz las tres fases anteriores y no arriesgues dinero que no puedas perder.
